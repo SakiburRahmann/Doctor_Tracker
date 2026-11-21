@@ -8,8 +8,8 @@
  *
  * Cost model:
  *   - filters come from a whitelist, never from raw req.query
- *   - search is index-backed (prefix tokens + collation); a substring scan only
- *     runs when the prefix pass finds nothing
+ *   - search is index-backed (anchored prefix on the lower-cased `searchTerms` words); a
+ *     substring scan only runs when the prefix pass finds nothing
  *   - count + page are issued together: one round trip
  *   - each page row resolves its patient total with an index-backed $lookup
  *   - results are memoised for a few seconds and dropped on every write
@@ -17,12 +17,8 @@
 const Doctor = require('../models/Doctor');
 const cache = require('../utils/cache');
 const { parsePagination } = require('../utils/pagination');
-const {
-  SEARCH_COLLATION,
-  searchTokens,
-  prefixFilter,
-  substringFilter,
-} = require('./search');
+const { dateRange } = require('../utils/dateRange');
+const { searchTokens, prefixFilter, substringFilter } = require('./search');
 
 const SORT_MAP = {
   newest: { createdAt: -1 },
@@ -30,9 +26,10 @@ const SORT_MAP = {
   name: { name: 1 },
 };
 
-// Keep this list in sync with the collation indexes in models/Doctor.js: every
-// field here must have one, or the $or falls back to a scan for that branch.
-const SEARCH_FIELDS = ['name', 'specialization', 'hospital', 'email'];
+// Prefix pass: the lower-cased word array (multikey index in models/Doctor.js).
+const PREFIX_FIELD = 'searchTerms';
+// Fallback pass: the original fields.
+const SUBSTRING_FIELDS = ['name', 'specialization', 'hospital', 'email'];
 
 /** Filter on everything except the free-text term. */
 function baseDoctorFilter(query = {}) {
@@ -43,15 +40,8 @@ function baseDoctorFilter(query = {}) {
   if (hospital) filter.hospital = hospital;
   if (status) filter.status = status;
 
-  if (createdFrom || createdTo) {
-    filter.createdAt = {};
-    if (createdFrom) filter.createdAt.$gte = new Date(createdFrom);
-    if (createdTo) {
-      const to = new Date(createdTo);
-      to.setHours(23, 59, 59, 999); // inclusive end of day
-      filter.createdAt.$lte = to;
-    }
-  }
+  const range = dateRange(createdFrom, createdTo, query.tz);
+  if (range) filter.createdAt = range;
   return filter;
 }
 
@@ -62,7 +52,7 @@ function baseDoctorFilter(query = {}) {
  * a Mongo filter contains RegExp instances, and JSON.stringify turns those into
  * `{}` — two different search terms would collide on one cache entry.
  */
-function runPage(filter, { page, limit, skip, sortKey, collation, mode, cacheKey }) {
+function runPage(filter, { page, limit, skip, sortKey, mode, cacheKey }) {
   const key = `doctors:${mode}:${JSON.stringify({ ...cacheKey, page, limit, sortKey })}`;
 
   return cache.cached(key, 3000, async () => {
@@ -83,9 +73,14 @@ function runPage(filter, { page, limit, skip, sortKey, collation, mode, cacheKey
         },
       },
       { $addFields: { patientCount: { $ifNull: [{ $first: '$patientTotals.count' }, 0] } } },
-      { $project: { __v: 0, patientTotals: 0 } },
+      {
+        $project: {
+          __v: 0,
+          patientTotals: 0,
+          searchTerms: 0,
+        },
+      },
     ]);
-    if (collation) aggregate.collation(collation);
 
     const countQuery = unfiltered
       ? Doctor.estimatedDocumentCount()
@@ -112,27 +107,28 @@ async function listDoctors(query = {}) {
   const cacheKey = {
     search: String(query.search || '').trim().toLowerCase(),
     filter: JSON.stringify(base),
+    tz: Number(query.tz) || 0,
   };
 
   if (tokens.length === 0) {
     return runPage(base, { page, limit, skip, sortKey, mode: 'all', cacheKey });
   }
 
-  // Pass 1: prefix tokens against a case-insensitive collation (index-backed).
-  const prefix = prefixFilter(SEARCH_FIELDS, tokens);
+  // Pass 1: anchored prefix tokens on the lower-cased copies (index-backed).
+  const prefix = prefixFilter(tokens, PREFIX_FIELD);
   const first = await runPage(
     { ...base, ...prefix },
-    { page, limit, skip, sortKey, collation: SEARCH_COLLATION, mode: 'prefix', cacheKey }
+    { page, limit, skip, sortKey, mode: 'prefix', cacheKey }
   );
   if (first.meta.total > 0) return first;
 
   // Pass 2: nothing prefixed — fall back to a substring scan so mid-word
   // fragments still resolve. This path only runs on an empty result.
-  const substring = substringFilter(SEARCH_FIELDS, query.search);
+  const substring = substringFilter(SUBSTRING_FIELDS, query.search);
   return runPage(
     { ...base, ...substring },
     { page, limit, skip, sortKey, mode: 'substring', cacheKey }
   );
 }
 
-module.exports = { listDoctors, baseDoctorFilter, SORT_MAP, SEARCH_FIELDS };
+module.exports = { listDoctors, baseDoctorFilter, SORT_MAP, PREFIX_FIELD, SUBSTRING_FIELDS };

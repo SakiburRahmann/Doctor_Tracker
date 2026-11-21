@@ -1,20 +1,16 @@
 /**
  * The patient list query, in one place.
  *
- * Same cost model as `doctorList`: whitelisted filters, index-backed search with
- * a substring fallback, count + page in one round trip, and a short-lived cache
+ * Same cost model as `doctorList`: whitelisted filters, index-backed prefix search
+ * (lower-cased `searchTerms` words) with a substring fallback, count + page in one round trip, and a short-lived cache
  * so repeated views never reach MongoDB. `doctor` may be a single id (the detail
  * view) or a comma-separated list of ids.
  */
 const Patient = require('../models/Patient');
 const cache = require('../utils/cache');
 const { parsePagination } = require('../utils/pagination');
-const {
-  SEARCH_COLLATION,
-  searchTokens,
-  prefixFilter,
-  substringFilter,
-} = require('./search');
+const { dateRange } = require('../utils/dateRange');
+const { searchTokens, prefixFilter, substringFilter } = require('./search');
 
 const SORT_MAP = {
   newest: { createdAt: -1 },
@@ -23,7 +19,8 @@ const SORT_MAP = {
   age: { age: -1 },
 };
 
-const SEARCH_FIELDS = ['name', 'notes'];
+const PREFIX_FIELD = 'searchTerms';
+const SUBSTRING_FIELDS = ['name', 'notes'];
 const DOCTOR_FIELDS = 'name specialization hospital';
 
 /** Mongo id list, ignoring anything malformed instead of throwing. */
@@ -47,15 +44,8 @@ function basePatientFilter(query = {}) {
   const ids = doctorIds(query.doctor);
   if (ids) filter.doctor = ids.length === 1 ? ids[0] : { $in: ids };
 
-  if (createdFrom || createdTo) {
-    filter.createdAt = {};
-    if (createdFrom) filter.createdAt.$gte = new Date(createdFrom);
-    if (createdTo) {
-      const to = new Date(createdTo);
-      to.setHours(23, 59, 59, 999);
-      filter.createdAt.$lte = to;
-    }
-  }
+  const range = dateRange(createdFrom, createdTo, query.tz);
+  if (range) filter.createdAt = range;
   return filter;
 }
 
@@ -64,7 +54,7 @@ function basePatientFilter(query = {}) {
  * filter: a Mongo filter carries RegExp instances that JSON.stringify would
  * flatten to `{}`, letting two different searches share one cache entry.
  */
-function runPage(filter, { page, limit, skip, sortKey, collation, mode, cacheKey }) {
+function runPage(filter, { page, limit, skip, sortKey, mode, cacheKey }) {
   const key = `patients:${mode}:${JSON.stringify({ ...cacheKey, page, limit, sortKey })}`;
 
   return cache.cached(key, 3000, async () => {
@@ -77,7 +67,6 @@ function runPage(filter, { page, limit, skip, sortKey, collation, mode, cacheKey
       .select('-__v')
       .populate('doctor', DOCTOR_FIELDS)
       .lean();
-    if (collation) rows.collation(collation);
 
     const countQuery = unfiltered
       ? Patient.estimatedDocumentCount()
@@ -101,24 +90,25 @@ async function listPatients(query = {}) {
   const cacheKey = {
     search: String(query.search || '').trim().toLowerCase(),
     filter: JSON.stringify(base),
+    tz: Number(query.tz) || 0,
   };
 
   if (tokens.length === 0) {
     return runPage(base, { page, limit, skip, sortKey, mode: 'all', cacheKey });
   }
 
-  const prefix = prefixFilter(SEARCH_FIELDS, tokens);
+  const prefix = prefixFilter(tokens, PREFIX_FIELD);
   const first = await runPage(
     { ...base, ...prefix },
-    { page, limit, skip, sortKey, collation: SEARCH_COLLATION, mode: 'prefix', cacheKey }
+    { page, limit, skip, sortKey, mode: 'prefix', cacheKey }
   );
   if (first.meta.total > 0) return first;
 
-  const substring = substringFilter(SEARCH_FIELDS, query.search);
+  const substring = substringFilter(SUBSTRING_FIELDS, query.search);
   return runPage(
     { ...base, ...substring },
     { page, limit, skip, sortKey, mode: 'substring', cacheKey }
   );
 }
 
-module.exports = { listPatients, basePatientFilter, SORT_MAP, SEARCH_FIELDS, doctorIds };
+module.exports = { listPatients, basePatientFilter, SORT_MAP, PREFIX_FIELD, SUBSTRING_FIELDS, doctorIds };

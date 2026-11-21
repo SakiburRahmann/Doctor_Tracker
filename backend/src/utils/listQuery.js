@@ -19,6 +19,8 @@ const paginationRules = [
 const dateRules = [
   query('createdFrom').optional({ values: 'falsy' }).isISO8601().withMessage('createdFrom must be a date'),
   query('createdTo').optional({ values: 'falsy' }).isISO8601().withMessage('createdTo must be a date'),
+  // Browser timezone offset in minutes (Date#getTimezoneOffset), used to resolve calendar days.
+  query('tz').optional({ values: 'falsy' }).isInt({ min: -840, max: 840 }).withMessage('tz must be minutes between -840 and 840'),
 ];
 
 // Free-text filters must arrive as plain strings. Without this rule, Express's

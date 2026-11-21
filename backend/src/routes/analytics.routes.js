@@ -183,8 +183,8 @@ router.get(
 
     const payload = { ...analytics, doctors };
 
-    // A short private cache lets back/forward navigation reuse the payload.
-    res.set('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+    // no-cache: the browser must revalidate, so a write is never hidden behind a stale copy.
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data: payload });
   })
 );
@@ -207,7 +207,7 @@ router.get(
       };
     });
 
-    res.set('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data: payload });
   })
 );
@@ -237,7 +237,7 @@ router.get(
       };
     });
 
-    res.set('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data: payload });
   })
 );
@@ -269,7 +269,7 @@ router.get(
       return { days, series };
     });
 
-    res.set('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data: payload });
   })
 );
@@ -286,7 +286,7 @@ router.get(
       ]).exec()
     );
 
-    res.set('Cache-Control', 'private, max-age=5, stale-while-revalidate=30');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data: payload });
   })
 );

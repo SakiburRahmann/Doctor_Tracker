@@ -2,9 +2,9 @@
  * Doctor routes: /api/doctors
  *
  * Query contract (all optional):
- *   ?search=term              -> index-backed search across name/specialization/hospital/email
+ *   ?search=term              -> index-backed prefix search across name/specialization/hospital/email
  *   ?specialization=Cardiology&hospital=Square&status=active
- *   ?createdFrom=2026-01-01&createdTo=2026-01-31  -> date-wise filter
+ *   ?createdFrom=2026-01-01&createdTo=2026-01-31&tz=-360  -> date-wise filter (tz = caller's UTC offset, minutes)
  *   ?page=1&limit=10&sort=newest|oldest|name
  *
  * Performance notes: the list itself lives in `services/doctorList` (single
@@ -27,6 +27,7 @@ const { doctorListRules } = require('../utils/listQuery');
 const { listDoctors } = require('../services/doctorList');
 const { listPatients } = require('../services/patientList');
 const { monthWindowStart, monthKeys } = require('../utils/time');
+const { doctorSearchFields } = require('../utils/searchFields');
 
 const router = express.Router();
 router.use(protect); // every doctor route requires a valid token
@@ -54,6 +55,8 @@ function fieldsFrom(body_) {
     email: body_.email,
     consultationFee: body_.consultationFee ?? 0,
     status: body_.status || 'active',
+    // findByIdAndUpdate skips the model's validate hook, so keep the search copies current here.
+    ...doctorSearchFields(body_),
   };
 }
 
@@ -64,7 +67,7 @@ router.get(
   validate,
   asyncHandler(async (req, res) => {
     const payload = await listDoctors(req.query);
-    res.set('Cache-Control', 'private, max-age=3');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, payload);
   })
 );
@@ -89,7 +92,7 @@ router.get(
       };
     });
 
-    res.set('Cache-Control', 'private, max-age=30');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data });
   })
 );

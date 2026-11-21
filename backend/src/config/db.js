@@ -4,6 +4,7 @@
  * - Exits loudly on failure so the process manager can restart the dyno.
  */
 const mongoose = require('mongoose');
+const { backfillSearchFields } = require('../services/searchBackfill');
 
 const connectDB = async () => {
   const uri = process.env.MONGODB_URI;
@@ -15,6 +16,17 @@ const connectDB = async () => {
   });
 
   console.log(`[db] MongoDB connected: ${conn.connection.host}/${conn.connection.name}`);
+
+  // Documents written before the lower-cased search fields existed get them now.
+  // A no-op once migrated; never allowed to stop the API from starting.
+  try {
+    const { doctors, patients } = await backfillSearchFields();
+    if (doctors || patients) {
+      console.log(`[db] backfilled search fields: ${doctors} doctor(s), ${patients} patient(s)`);
+    }
+  } catch (err) {
+    console.warn('[db] search-field backfill skipped:', err.message);
+  }
   return conn;
 };
 

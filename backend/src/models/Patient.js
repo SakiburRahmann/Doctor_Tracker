@@ -4,11 +4,13 @@
  *
  * Index strategy mirrors the Doctor model because this collection carries the same
  * search / filter / paginate load:
- *  - text index on name + condition + notes
+ *  - searchTerms (lower-cased words of name and notes) -> one multikey index, answered
+ *    by anchored prefix regexes (see utils/searchFields)
  *  - { doctor: 1, createdAt: -1 } -> "patients of doctor X, newest first" (used by the doctor detail view)
  *  - { condition: 1, createdAt: -1 } and { status: 1, createdAt: -1 } -> filter+sort covered
  */
 const mongoose = require('mongoose');
+const { patientSearchFields } = require('../utils/searchFields');
 
 const PHONE_REGEX = /^\+?[0-9][0-9\s-]{6,19}$/;
 
@@ -68,14 +70,20 @@ const patientSchema = new mongoose.Schema(
     },
     admittedAt: { type: Date, default: Date.now },
     notes: { type: String, maxlength: 500, trim: true },
+    // Lower-cased words used only by search (never returned to clients).
+    searchTerms: { type: [String], select: false },
   },
   { timestamps: true }
 );
 
-// Prefix search under a case-insensitive collation: index-backed, unlike /term/i.
-const SEARCH_COLLATION = { locale: 'en', strength: 2 };
-patientSchema.index({ name: 1 }, { collation: SEARCH_COLLATION });
-patientSchema.index({ notes: 1 }, { collation: SEARCH_COLLATION });
+// Keep the search terms in step with the real fields on every save/create.
+// (findByIdAndUpdate skips document hooks, so the routes add them explicitly.)
+patientSchema.pre('validate', function setSearchFields() {
+  Object.assign(this, patientSearchFields(this));
+});
+
+// Prefix search runs against these words (anchored, case-sensitive, lower-cased).
+patientSchema.index({ searchTerms: 1 });
 patientSchema.index({ doctor: 1, createdAt: -1 });
 patientSchema.index({ doctor: 1, condition: 1 }); // doctor detail mix: match by doctor, group by condition
 patientSchema.index({ condition: 1, createdAt: -1 });
@@ -85,6 +93,7 @@ patientSchema.index({ createdAt: -1 });
 patientSchema.set('toJSON', {
   transform: (_doc, ret) => {
     delete ret.__v;
+    delete ret.searchTerms;
     return ret;
   },
 });

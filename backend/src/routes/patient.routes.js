@@ -2,9 +2,9 @@
  * Patient routes: /api/patients
  *
  * Query contract (all optional):
- *   ?search=term            -> name / notes (index-backed, see services/search)
+ *   ?search=term            -> name / notes (index-backed prefix search, see services/search)
  *   ?condition=Critical&status=admitted&doctor=<id>
- *   ?createdFrom&createdTo  -> date-wise (uses patient createdAt)
+ *   ?createdFrom&createdTo&tz -> date-wise (patient createdAt; tz = caller's UTC offset, minutes)
  *   ?page=1&limit=10&sort=newest|oldest|name|age
  *
  * All filter values are whitelist-driven, pagination is server-clamped, and the
@@ -24,6 +24,7 @@ const cache = require('../utils/cache');
 const { listPatients } = require('../services/patientList');
 const { PARAM_ID } = require('../utils/ids');
 const { patientListRules } = require('../utils/listQuery');
+const { patientSearchFields } = require('../utils/searchFields');
 
 const router = express.Router();
 router.use(protect);
@@ -58,6 +59,8 @@ function fieldsFrom(body_) {
     email: body_.email || undefined,
     status: body_.status || 'admitted',
     notes: body_.notes || undefined,
+    // findByIdAndUpdate skips the model's validate hook, so keep the search copies current here.
+    ...patientSearchFields(body_),
   };
 }
 
@@ -68,7 +71,7 @@ router.get(
   validate,
   asyncHandler(async (req, res) => {
     const payload = await listPatients(req.query);
-    res.set('Cache-Control', 'private, max-age=3');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, payload);
   })
 );
@@ -89,7 +92,7 @@ router.get(
       };
     });
 
-    res.set('Cache-Control', 'private, max-age=30');
+    res.set('Cache-Control', 'private, no-cache');
     return sendResponse(res, { data });
   })
 );

@@ -3,13 +3,15 @@
  *
  * Mongoose creates missing indexes on connect, which is fine for development but
  * is not something to leave to chance in production: this script builds them
- * explicitly and reports what changed. Run it after changing a model index.
+ * explicitly, reports what changed and fills any missing `searchTerms`. Run it
+ * after changing a model index.
  *
  *   npm run db:indexes
  */
 require('dotenv').config();
 
 const mongoose = require('mongoose');
+const { backfillSearchFields } = require('../services/searchBackfill');
 
 const models = [
   require('../models/Admin'),
@@ -38,6 +40,9 @@ const models = [
         console.log(`    ${idx.name}${collation}`);
       });
     }
+
+    const filled = await backfillSearchFields();
+    console.log(`[indexes] search terms backfilled: ${filled.doctors} doctor(s), ${filled.patients} patient(s)`);
 
     await mongoose.disconnect();
     process.exit(0);
