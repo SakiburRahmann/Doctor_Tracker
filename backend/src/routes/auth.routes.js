@@ -1,7 +1,9 @@
 /**
  * Auth routes: /api/auth
- * POST /login  -> issue JWT (rate-limited)
- * GET  /me     -> current admin profile (token refresh cheap check)
+ * POST /login   -> verify credentials, set the HttpOnly session cookie (rate-limited).
+ *                   The JWT is also returned in the body for non-browser API clients.
+ * POST /logout  -> clear the session cookies
+ * GET  /me      -> current admin profile
  */
 const express = require('express');
 const { body } = require('express-validator');
@@ -12,6 +14,7 @@ const Admin = require('../models/Admin');
 const asyncHandler = require('../middleware/asyncHandler');
 const { protect } = require('../middleware/auth');
 const sendResponse = require('../utils/sendResponse');
+const { setSessionCookies, clearSessionCookies } = require('../utils/session');
 
 const router = express.Router();
 
@@ -59,14 +62,20 @@ router.post(
       { expiresIn: process.env.JWT_EXPIRES_IN }
     );
 
-    return sendResponse(res, {
-      data: {
-        token,
-        user: { id: admin._id, name: admin.name, email: admin.email, role: admin.role },
-      },
-    });
+    const user = { id: admin._id, name: admin.name, email: admin.email, role: admin.role };
+    const { exp } = jwt.decode(token);
+    setSessionCookies(res, token, user, exp - Math.floor(Date.now() / 1000));
+
+    return sendResponse(res, { data: { token, user } });
   })
 );
+
+// Clears the cookies. Deliberately unauthenticated: a stale or revoked session
+// must still be able to sign out.
+router.post('/logout', (_req, res) => {
+  clearSessionCookies(res);
+  return sendResponse(res, { message: 'Signed out.' });
+});
 
 router.get(
   '/me',

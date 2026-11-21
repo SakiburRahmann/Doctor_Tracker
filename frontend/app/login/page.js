@@ -15,6 +15,14 @@ import { Icon, Mark } from '@/components/icons';
 import { springs } from '@/components/motion-kit';
 import ThemeToggle from '@/components/ThemeToggle';
 
+/** Where to go after signing in: the page the route guard bounced from, if it is a same-site path. */
+function destinationAfterLogin() {
+  if (typeof window === 'undefined') return '/dashboard';
+  const next = new URLSearchParams(window.location.search).get('next') || '';
+  const safe = next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/login');
+  return safe ? next : '/dashboard';
+}
+
 export default function LoginPage() {
   const { login, status } = useAuth();
   const router = useRouter();
@@ -27,7 +35,7 @@ export default function LoginPage() {
 
   // Already signed in? Skip the form.
   useEffect(() => {
-    if (status === 'authenticated') router.replace('/dashboard');
+    if (status === 'authenticated') router.replace(destinationAfterLogin());
   }, [status, router]);
 
   const onSubmit = async (e) => {
@@ -42,7 +50,7 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await login(email.trim().toLowerCase(), password);
-      router.replace('/dashboard');
+      router.replace(destinationAfterLogin());
     } catch (err) {
       if (err instanceof ApiError) setError(err.message);
       else setError('Could not sign in. Check your connection and try again.');
