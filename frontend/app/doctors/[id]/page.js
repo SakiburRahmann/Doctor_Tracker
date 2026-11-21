@@ -4,7 +4,7 @@
  * Doctor detail page: profile block + the doctor's own patient list
  * (view / add / delete patients under a specific doctor).
  */
-import { useState, useMemo, useCallback, useRef } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Protected from '@/components/Protected';
@@ -53,8 +53,13 @@ function DoctorDetailBody() {
   const [showPatientModal, setShowPatientModal] = useState(false);
   const [showEditDoctor, setShowEditDoctor] = useState(false);
   const [deletingPatient, setDeletingPatient] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const closeDelete = useCallback(() => {
+    setDeletingPatient(null);
+    setDeleteError('');
+  }, []);
   const confirmRef = useRef(null);
-  useFocusTrap(confirmRef, !!deletingPatient, () => setDeletingPatient(null));
+  useFocusTrap(confirmRef, !!deletingPatient, closeDelete);
 
   const setParam = useCallback(
     (patch) => {
@@ -69,18 +74,24 @@ function DoctorDetailBody() {
     [sp, router, id]
   );
 
-  const debouncedSearch = debounce((v) => setParam({ search: v }), 350);
+  // One debounced function for the life of the page; the ref keeps it pointed at
+  // the latest setParam so a pending keystroke never applies stale URL params.
+  const setParamRef = useRef(setParam);
+  useEffect(() => {
+    setParamRef.current = setParam;
+  }, [setParam]);
+  const debouncedSearch = useMemo(() => debounce((v) => setParamRef.current({ search: v }), 350), []);
 
   const confirmDeletePatient = async () => {
     if (!deletingPatient) return;
     try {
       await api.delete(`/api/patients/${deletingPatient._id}`);
-      setDeletingPatient(null);
+      closeDelete();
       refetchPatients();
       refetchDoctor();
     } catch (err) {
-      alert(err.message || 'Delete failed');
-      setDeletingPatient(null);
+      // Keep the dialog open and say why, instead of a blocking browser alert.
+      setDeleteError(err.message || 'Delete failed. Please try again.');
     }
   };
 
@@ -114,7 +125,7 @@ function DoctorDetailBody() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ ...springs.soft, delay: 0.08 }}
           whileHover={{ y: -2 }}
-          className="detail-panel panel mb-6 p-6"
+          className="detail-panel invert-panel panel mb-6 p-6"
         >
           <div className="flex flex-col gap-5 border-b border-line pb-6 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex items-start gap-4">
@@ -320,7 +331,7 @@ function DoctorDetailBody() {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
             className="absolute inset-0 bg-ink/40 backdrop-blur-sm"
-            onClick={() => setDeletingPatient(null)}
+            onClick={closeDelete}
           />
           <motion.div
             ref={confirmRef}
@@ -339,12 +350,17 @@ function DoctorDetailBody() {
               <span className="font-semibold text-ink">{deletingPatient.name}</span> will be removed from this
               doctor&apos;s list. This action cannot be undone.
             </p>
+            {deleteError && (
+              <p role="alert" className="mt-3 rounded-[10px] bg-danger-soft px-3 py-2 text-[13px] text-danger">
+                {deleteError}
+              </p>
+            )}
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <motion.button
                 whileTap={{ scale: 0.96 }}
                 transition={springs.snappy}
                 className="btn-secondary"
-                onClick={() => setDeletingPatient(null)}
+                onClick={closeDelete}
               >
                 Cancel
               </motion.button>

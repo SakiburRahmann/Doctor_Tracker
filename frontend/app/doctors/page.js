@@ -6,7 +6,7 @@
  * and back-button friendly. Search is debounced; every change triggers exactly
  * one API request thanks to the useApi dependency key.
  */
-import { useState, useMemo, useCallback, useRef } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Protected from '@/components/Protected';
@@ -52,8 +52,13 @@ function DoctorsBody() {
   const [editingDoctor, setEditingDoctor] = useState(null);
   const [addPatientFor, setAddPatientFor] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const closeDelete = useCallback(() => {
+    setDeleting(null);
+    setDeleteError('');
+  }, []);
   const confirmRef = useRef(null);
-  useFocusTrap(confirmRef, !!deleting, () => setDeleting(null));
+  useFocusTrap(confirmRef, !!deleting, closeDelete);
 
   const setParam = useCallback(
     (patch, resetPage = true) => {
@@ -68,17 +73,23 @@ function DoctorsBody() {
     [sp, router]
   );
 
-  const debouncedSearch = debounce((v) => setParam({ search: v }), 350);
+  // One debounced function for the life of the page; the ref keeps it pointed at
+  // the latest setParam so a pending keystroke never applies stale URL params.
+  const setParamRef = useRef(setParam);
+  useEffect(() => {
+    setParamRef.current = setParam;
+  }, [setParam]);
+  const debouncedSearch = useMemo(() => debounce((v) => setParamRef.current({ search: v }), 350), []);
 
   const confirmDelete = async () => {
     if (!deleting) return;
     try {
       await api.delete(`/api/doctors/${deleting._id}`);
-      setDeleting(null);
+      closeDelete();
       refetch();
     } catch (err) {
-      alert(err.message || 'Delete failed');
-      setDeleting(null);
+      // Keep the dialog open and say why, instead of a blocking browser alert.
+      setDeleteError(err.message || 'Delete failed. Please try again.');
     }
   };
 
@@ -87,7 +98,6 @@ function DoctorsBody() {
   return (
     <>
       <PageHeader
-        back
         title="Doctors"
         meta={meta ? `${meta.total} on register` : undefined}
         actions={
@@ -302,7 +312,7 @@ function DoctorsBody() {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
             className="absolute inset-0 bg-ink/40 backdrop-blur-sm"
-            onClick={() => setDeleting(null)}
+            onClick={closeDelete}
           />
           <motion.div
             ref={confirmRef}
@@ -322,12 +332,17 @@ function DoctorsBody() {
               <span className="font-semibold text-ink">all of their patients</span> will be permanently removed.
               This action cannot be undone.
             </p>
+            {deleteError && (
+              <p role="alert" className="mt-3 rounded-[10px] bg-danger-soft px-3 py-2 text-[13px] text-danger">
+                {deleteError}
+              </p>
+            )}
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <motion.button
                 whileTap={{ scale: 0.96 }}
                 transition={springs.snappy}
                 className="btn-secondary"
-                onClick={() => setDeleting(null)}
+                onClick={closeDelete}
               >
                 Cancel
               </motion.button>

@@ -335,15 +335,15 @@ function DashboardBody() {
                 key={a.label}
                 href={`/patients?condition=${encodeURIComponent(a.condition)}`}
                 className={`flex min-h-[84px] flex-col justify-between rounded-[13px] px-3 py-3 transition-transform hover:-translate-y-0.5 ${
-                  a.highlight ? '-my-1.5 bg-accent' : 'bg-panel-2'
+                  a.highlight ? '-my-1.5 bg-danger' : 'bg-panel-2'
                 }`}
               >
-                <p className={`text-[16px] font-semibold tnum ${a.highlight ? 'text-accent-ink' : 'text-ink'}`}>
+                <p className={`text-[16px] font-semibold tnum ${a.highlight ? 'text-canvas' : 'text-ink'}`}>
                   {a.value}
                 </p>
                 <p
                   className={`text-[10px] leading-tight ${
-                    a.highlight ? 'text-accent-ink/80' : 'text-ink-3'
+                    a.highlight ? 'text-canvas/80' : 'text-ink-3'
                   }`}
                 >
                   {a.label}
@@ -430,7 +430,7 @@ function DashboardBody() {
           </span>
           <input
             className="h-9 w-full rounded-full border border-line bg-surface pl-9 pr-4 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent-hover focus:ring-4 focus:ring-accent/25"
-            placeholder="Search doctors by name, hospital or specialization"
+            placeholder="Search doctors by name, hospital, specialization or email"
             value={qInput}
             onChange={(e) => {
               setQInput(e.target.value);

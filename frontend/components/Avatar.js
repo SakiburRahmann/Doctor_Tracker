@@ -1,43 +1,42 @@
 'use client';
 
-import { useState } from 'react';
 import { initials } from '@/lib/utils';
-import { portraitUrl } from '@/lib/portraits';
 
 /**
- * A person's portrait.
- *
- * The initials are painted first and the photograph sits on top, so a slow or
- * blocked CDN degrades to a readable monogram instead of an empty circle.
+ * Soft, theme-aware tints. A person always gets the same one (derived from their
+ * id or name), so a list scans as distinct people without any image requests.
  */
-export default function Avatar({ id, name = '', kind = 'doctor', size = 32, radius, className = '' }) {
-  const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const corner = radius ?? (size >= 56 ? 12 : 999);
+const TINTS = [
+  'bg-accent-soft text-ink',
+  'bg-ok-soft text-ok',
+  'bg-warn-soft text-warn',
+  'bg-danger-soft text-danger',
+  'bg-surface-3 text-ink-2',
+];
 
+function tintFor(seed) {
+  let h = 0;
+  for (let i = 0; i < seed.length; i += 1) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  return TINTS[h % TINTS.length];
+}
+
+/**
+ * A person's monogram avatar.
+ *
+ * Deliberately initials, not stock photography: faces that do not match the
+ * record (name, age, gender) read as fake data, a third-party image host is a
+ * point of failure and a privacy leak for a medical UI, and initials render
+ * instantly with no layout shift.
+ */
+export default function Avatar({ id, name = '', size = 32, radius, className = '' }) {
+  const corner = radius ?? (size >= 56 ? 12 : 999);
   return (
     <span
-      className={`avatar relative bg-surface-3 text-ink-2 ${className}`}
+      className={`avatar select-none font-semibold ${tintFor(String(id || name))} ${className}`}
       style={{ width: size, height: size, borderRadius: corner }}
+      aria-hidden
     >
-      <span style={{ fontSize: Math.max(9, Math.round(size * 0.32)) }} aria-hidden>
-        {initials(name)}
-      </span>
-      {!failed && (
-        <img
-          src={portraitUrl(id || name, kind, size)}
-          alt=""
-          width={size}
-          height={size}
-          loading="lazy"
-          decoding="async"
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
-            loaded ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
-      )}
+      <span style={{ fontSize: Math.max(10, Math.round(size * 0.36)) }}>{initials(name)}</span>
     </span>
   );
 }

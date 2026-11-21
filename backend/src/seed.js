@@ -1,6 +1,6 @@
 /**
  * Seed script.
- *   node src/seed.js            -> wipe + seed admin, 24 doctors, ~180 patients
+ *   node src/seed.js            -> wipe + seed admin, 24 doctors, ~190 patients
  *   node src/seed.js --destroy  -> wipe only
  *
  * Credentials come from SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD env vars
@@ -50,11 +50,40 @@ const HOSPITALS = [
   'BSMMU, Shahbag',
 ];
 
-const FIRST_NAMES = ['Arif', 'Nusrat', 'Tanvir', 'Sadia', 'Imran', 'Farhana', 'Rakib', 'Mehjabin', 'Shafiq', 'Rumana', 'Kamrul', 'Tasnim'];
-const LAST_NAMES = ['Hossain', 'Islam', 'Rahman', 'Akter', 'Chowdhury', 'Ahmed', 'Karim', 'Sultana', 'Mia', 'Bhuiyan'];
-const PATIENT_FIRST = ['Rahim', 'Karima', 'Jamal', 'Selina', 'Omar', 'Laila', 'Hasan', 'Rina', 'Sohel', 'Parvin', 'Mizan', 'Shirin'];
-const CONDITIONS = ['Critical', 'Serious', 'Stable', 'Recovering', 'Chronic', 'Under Observation'];
-const STATUSES = ['admitted', 'discharged', 'follow-up'];
+const LAST_NAMES = ['Hossain', 'Islam', 'Rahman', 'Akter', 'Chowdhury', 'Ahmed', 'Karim', 'Sultana', 'Mia', 'Bhuiyan', 'Khan', 'Uddin'];
+// First names are split by gender so a record reads coherently (name, gender, specialty).
+const DOCTOR_FIRST = {
+  male: ['Arif', 'Tanvir', 'Imran', 'Rakib', 'Shafiq', 'Kamrul', 'Mahmud', 'Nasir', 'Zahid', 'Faisal'],
+  female: ['Nusrat', 'Sadia', 'Farhana', 'Mehjabin', 'Rumana', 'Tasnim', 'Nadia', 'Sumaiya', 'Lamia', 'Shabnam'],
+};
+const PATIENT_FIRST = {
+  male: ['Rahim', 'Jamal', 'Omar', 'Hasan', 'Sohel', 'Mizan', 'Karim', 'Anwar', 'Babul', 'Salim', 'Tarek', 'Alamgir'],
+  female: ['Karima', 'Selina', 'Laila', 'Rina', 'Parvin', 'Shirin', 'Nargis', 'Taslima', 'Rokeya', 'Sabina', 'Mina', 'Jahanara'],
+};
+
+// Roughly how a clinic's census looks: most people are stable or recovering and
+// only a small share is critical.
+const CONDITION_WEIGHTS = [
+  ['Stable', 28],
+  ['Recovering', 22],
+  ['Chronic', 18],
+  ['Under Observation', 14],
+  ['Serious', 11],
+  ['Critical', 7],
+];
+
+// Plausible patient age range per specialty (min, max).
+const AGE_RANGE = {
+  Pediatrics: [0, 15],
+  Gynecology: [18, 62],
+  Cardiology: [35, 88],
+  Oncology: [30, 85],
+  Neurology: [20, 85],
+  Orthopedics: [15, 80],
+  Dermatology: [12, 70],
+  'General Medicine': [18, 85],
+};
+
 const NOTE_SAMPLES = [
   'Scheduled for follow-up next week.',
   'Responding well to treatment.',
@@ -69,12 +98,29 @@ function phone() {
   return `+880 1${randInt(1, 9)}${String(p).slice(0, 8)}`;
 }
 
-// Spread createdAt deterministically across the last 60 days for date-based charts.
-function randomPastDate(daysBack = 60) {
+function weighted(pairs) {
+  const total = pairs.reduce((sum, [, w]) => sum + w, 0);
+  let r = rand() * total;
+  for (const [value, w] of pairs) {
+    r -= w;
+    if (r < 0) return value;
+  }
+  return pairs[pairs.length - 1][0];
+}
+
+/** A date `daysAgo` days back at a plausible working hour. */
+function daysAgoDate(daysAgo) {
   const d = new Date();
-  d.setDate(d.getDate() - randInt(0, daysBack));
+  d.setDate(d.getDate() - daysAgo);
   d.setHours(randInt(8, 20), randInt(0, 59), 0, 0);
   return d;
+}
+
+function statusFor(condition) {
+  if (condition === 'Critical') return weighted([['admitted', 85], ['follow-up', 15]]);
+  if (condition === 'Serious') return weighted([['admitted', 70], ['follow-up', 25], ['discharged', 5]]);
+  if (condition === 'Chronic') return weighted([['follow-up', 60], ['admitted', 15], ['discharged', 25]]);
+  return weighted([['discharged', 45], ['follow-up', 40], ['admitted', 15]]);
 }
 
 async function seed() {
@@ -102,43 +148,55 @@ async function seed() {
   });
   console.log(`[seed] admin created: ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}`);
 
-  // Doctors
+  // Doctors: registered at different points across the last ~11 months, so the
+  // 12-month charts show a real series instead of one recent spike.
   const doctorDocs = [];
-  const usedEmails = new Set();
+  const usedNames = new Set();
   for (let i = 0; i < 24; i += 1) {
-    const name = `Dr. ${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
-    let email = `dr${i + 1}@example-health.com`;
-    while (usedEmails.has(email)) email = `dr${i + 1}a@example-health.com`;
-    usedEmails.add(email);
+    const gender = rand() < 0.55 ? 'male' : 'female';
+    let name;
+    do {
+      name = `Dr. ${pick(DOCTOR_FIRST[gender])} ${pick(LAST_NAMES)}`;
+    } while (usedNames.has(name));
+    usedNames.add(name);
+
     doctorDocs.push({
       name,
-      specialization: pick(SPECIALIZATIONS),
+      specialization: SPECIALIZATIONS[i % SPECIALIZATIONS.length], // every specialty is represented
       hospital: pick(HOSPITALS),
       phone: phone(),
-      email,
+      email: `dr${i + 1}@example-health.com`,
       consultationFee: pick([500, 800, 1000, 1200, 1500, 2000]),
       status: rand() > 0.15 ? 'active' : 'inactive',
-      createdAt: randomPastDate(60),
+      createdAt: daysAgoDate(randInt(25, 335)),
     });
   }
   const doctors = await Doctor.insertMany(doctorDocs);
   console.log(`[seed] ${doctors.length} doctors created`);
 
-  // Patients: 4-12 per doctor (~180 total)
+  // Patients: 4-12 per doctor. A patient is registered after their doctor joined
+  // and registrations skew recent (a practice grows), so the monthly series rises.
   const patientDocs = [];
   doctors.forEach((doc) => {
+    const [minAge, maxAge] = AGE_RANGE[doc.specialization] || [18, 85];
+    const span = Math.max(Math.floor((Date.now() - new Date(doc.createdAt).getTime()) / 86400000), 1);
     const n = randInt(4, 12);
     for (let j = 0; j < n; j += 1) {
-      const createdAt = randomPastDate(45);
+      const gender =
+        doc.specialization === 'Gynecology' ? 'female' : weighted([['male', 49], ['female', 49], ['other', 2]]);
+      const first = pick(PATIENT_FIRST[gender === 'other' ? pick(['male', 'female']) : gender]);
+      const condition = weighted(CONDITION_WEIGHTS);
+      const createdAt = daysAgoDate(Math.floor(span * Math.pow(rand(), 1.7)));
       patientDocs.push({
-        name: `${pick(PATIENT_FIRST)} ${pick(LAST_NAMES)}`,
-        age: randInt(1, 90),
-        gender: pick(['male', 'female', 'other']),
-        condition: pick(CONDITIONS),
+        name: `${first} ${pick(LAST_NAMES)}`,
+        age: randInt(minAge, maxAge),
+        gender,
+        condition,
         doctor: doc._id,
         phone: phone(),
-        status: pick(STATUSES),
+        status: statusFor(condition),
         notes: pick(NOTE_SAMPLES),
+        admittedAt: createdAt,
         createdAt,
         updatedAt: createdAt,
       });
