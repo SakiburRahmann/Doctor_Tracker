@@ -1,7 +1,7 @@
 /**
- * End-to-end backend smoke test (runs without any external services).
+ * End-to-end backend test.
  *
- * Boots an in-memory MongoDB, starts the API on a test port, seeds data,
+ * Starts the API on a test port, seeds data,
  * then exercises: auth guard, login, doctors CRUD/search/filter/pagination,
  * nested patients, patient CRUD + filters, analytics, and error paths.
  *
@@ -32,12 +32,13 @@ function check(name, cond, extra = '') {
   }
 }
 
-async function api(method, path, { token, body } = {}) {
+async function api(method, path, { token, cookie, body } = {}) {
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -47,14 +48,14 @@ async function api(method, path, { token, body } = {}) {
   } catch {
     /* non-JSON response */
   }
-  return { status: res.status, json };
+  return { status: res.status, json, headers: res.headers };
 }
 
 (async () => {
   const mongod = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
   process.env.MONGODB_URI = mongod.getUri('doctor-tracker-test');
   process.env.PORT = '5050';
-  console.log(`[test] in-memory mongo at ${process.env.MONGODB_URI}`);
+  console.log(`[test] mongo at ${process.env.MONGODB_URI}`);
 
   // Start server (child of this process)
   const { spawnSync } = require('child_process');
@@ -108,6 +109,23 @@ async function api(method, path, { token, body } = {}) {
   const me = await api('get', '/api/auth/me', { token: TOKEN });
   check('GET /api/auth/me returns the admin profile', me.status === 200 && me.json.data.email === 'admin@doctortracker.com');
 
+  console.log('\n== COOKIE SESSION ==');
+  const setCookies = goodLogin.headers.getSetCookie();
+  const sessionCookie = setCookies.find((c) => c.startsWith('dt_session='));
+  const profileCookie = setCookies.find((c) => c.startsWith('dt_profile='));
+  check('login sets an HttpOnly dt_session cookie', !!sessionCookie && /HttpOnly/i.test(sessionCookie) && /SameSite=Lax/i.test(sessionCookie), sessionCookie);
+  check('login sets a readable (non-HttpOnly) dt_profile cookie', !!profileCookie && !/HttpOnly/i.test(profileCookie));
+  const profile = JSON.parse(Buffer.from(decodeURIComponent(profileCookie.split(';')[0].split('=')[1]), 'base64url').toString('utf8'));
+  check('profile cookie carries display claims only (no token)', profile.email === 'admin@doctortracker.com' && !JSON.stringify(profile).includes('eyJ'));
+  const COOKIE = `dt_session=${sessionCookie.split(';')[0].split('=')[1]}`;
+  const meViaCookie = await api('get', '/api/auth/me', { cookie: COOKIE });
+  check('cookie alone authenticates (no Authorization header)', meViaCookie.status === 200 && meViaCookie.json.data.email === 'admin@doctortracker.com');
+  const forged = await api('get', '/api/auth/me', { cookie: 'dt_session=not-a-real-token' });
+  check('forged session cookie -> 401', forged.status === 401);
+  const logout = await api('post', '/api/auth/logout');
+  const cleared = logout.headers.getSetCookie();
+  check('logout clears both cookies (Max-Age=0)', logout.status === 200 && cleared.length === 2 && cleared.every((c) => /Max-Age=0/.test(c)));
+
   console.log('\n== DOCTORS ==');
   const list = await api('get', '/api/doctors?page=1&limit=10', { token: TOKEN });
   check(
@@ -132,6 +150,18 @@ async function api(method, path, { token, body } = {}) {
   const emailTerm = emailDoc.email.split('@')[0];
   const emailSearch = await api('get', `/api/doctors?search=${encodeURIComponent(emailTerm)}&limit=100`, { token: TOKEN });
   check('search by email finds the doctor', emailSearch.json.data.some((d) => d._id === emailDoc._id), `term=${emailTerm}`);
+  check('list responses are not browser-cached (no-cache)', /no-cache/.test(list.headers.get('cache-control') || '') && !/max-age=[1-9]/.test(list.headers.get('cache-control') || ''), list.headers.get('cache-control'));
+  const searchUpper = await api('get', '/api/doctors?search=CARDIO', { token: TOKEN });
+  check('search is case-insensitive (CARDIO == cardio)', searchUpper.json.meta.total === search.json.meta.total && search.json.meta.total > 0);
+  const someName = allDocs.json.data[0].name; // "Dr. First Last"
+  const lastWord = someName.split(' ').pop().toLowerCase();
+  const searchWord = await api('get', `/api/doctors?search=${encodeURIComponent(lastWord.slice(0, 4))}`, { token: TOKEN });
+  check('search matches the start of any word (surname prefix)', searchWord.json.data.some((d) => d._id === allDocs.json.data[0]._id));
+  const searchEmail = await api('get', `/api/doctors?search=${encodeURIComponent(allDocs.json.data[0].email.split('@')[0])}`, { token: TOKEN });
+  check('search matches email', searchEmail.json.data.some((d) => d._id === allDocs.json.data[0]._id));
+  const searchMid = await api('get', `/api/doctors?search=${encodeURIComponent(lastWord.slice(1, 4))}`, { token: TOKEN });
+  check('mid-word fragment still resolves (substring fallback)', searchMid.json.data.some((d) => d._id === allDocs.json.data[0]._id));
+  check('internal search fields are never returned', !('searchTerms' in allDocs.json.data[0]));
 
   const specList = await api('get', '/api/doctors?limit=100', { token: TOKEN });
   const someSpec = specList.json.data[0].specialization;
@@ -165,6 +195,23 @@ async function api(method, path, { token, body } = {}) {
   });
   check('create doctor -> 201', created.status === 201 && created.json.data.name === 'Dr. Test Create');
   const DOC_ID = created.json.data._id;
+  check('created doctor response hides search fields', !('searchTerms' in created.json.data));
+  const findCreated = await api('get', '/api/doctors?search=qa%20hosp', { token: TOKEN });
+  check('new doctor is searchable immediately (hospital prefix)', findCreated.json.data.some((d) => d._id === DOC_ID));
+
+  // Date filters resolve calendar days in the CALLER's timezone (tz = Date#getTimezoneOffset).
+  for (const tz of [-360, 0, 720]) {
+    const localDay = (shiftDays) => new Date(Date.now() - tz * 60000 + shiftDays * 86400000).toISOString().slice(0, 10);
+    const today = await api('get', `/api/doctors?createdFrom=${localDay(0)}&createdTo=${localDay(0)}&tz=${tz}&limit=100`, { token: TOKEN });
+    const tomorrow = await api('get', `/api/doctors?createdFrom=${localDay(1)}&createdTo=${localDay(1)}&tz=${tz}&limit=100`, { token: TOKEN });
+    check(
+      `date filter honours tz=${tz}: today includes the new doctor, tomorrow does not`,
+      today.json.data.some((d) => d._id === DOC_ID) && !tomorrow.json.data.some((d) => d._id === DOC_ID),
+      JSON.stringify({ today: today.status, tomorrow: tomorrow.status })
+    );
+  }
+  const badTz = await api('get', '/api/doctors?createdFrom=2026-01-01&tz=99999', { token: TOKEN });
+  check('invalid tz -> 400', badTz.status === 400);
 
   const dupEmail = await api('post', '/api/doctors', {
     token: TOKEN,
@@ -195,6 +242,10 @@ async function api(method, path, { token, body } = {}) {
     },
   });
   check('update doctor', updated.status === 200 && updated.json.data.name === 'Dr. Test Updated');
+  const findNew = await api('get', '/api/doctors?search=updated', { token: TOKEN });
+  const findOld = await api('get', '/api/doctors?search=create', { token: TOKEN });
+  check('after update the NEW name is searchable', findNew.json.data.some((d) => d._id === DOC_ID));
+  check('after update the OLD name no longer matches', !findOld.json.data.some((d) => d._id === DOC_ID && d.name.includes('Create')));
 
   console.log('\n== PATIENTS (nested under doctor) ==');
   const p1 = await api('post', `/api/doctors/${DOC_ID}/patients`, {
@@ -227,6 +278,11 @@ async function api(method, path, { token, body } = {}) {
 
   const patSearch = await api('get', '/api/patients?search=karim', { token: TOKEN });
   check('patient search by name', patSearch.status === 200 && patSearch.json.meta.total >= 1);
+  const patSearchWord = await api('get', '/api/patients?search=KARIM%20udd', { token: TOKEN });
+  check('patient search: multi-word, mixed case', patSearchWord.json.data.some((p) => p._id === PAT_ID));
+  const patNotes = await api('get', '/api/patients?search=icu', { token: TOKEN });
+  check('patient search matches notes words', patNotes.json.data.some((p) => p._id === PAT_ID));
+  check('patient response hides search fields', !('searchTerms' in addPatient.json.data));
 
   const patCond = await api('get', '/api/patients?condition=Critical&limit=100', { token: TOKEN });
   const allPat = await api('get', '/api/patients?limit=100&sort=name', { token: TOKEN });
@@ -322,7 +378,7 @@ async function api(method, path, { token, body } = {}) {
 
   console.log(`\n===== RESULT: ${passed} passed, ${failed} failed =====`);
   server.kill('SIGTERM');
-  await mongod.stop();
+  if (mongod) await mongod.stop();
   process.exit(failed > 0 ? 1 : 0);
 })().catch((err) => {
   console.error('TEST RUNNER ERROR:', err);

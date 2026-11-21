@@ -60,7 +60,7 @@ cp frontend/.env.example frontend/.env
 # API — http://localhost:5000
 cd backend
 npm ci
-npm run seed        # admin account + 24 doctors / ~175 patients of demo data
+npm run seed        # admin account + 24 doctors / ~190 patients of demo data spread across the last year
 npm run dev         # node --watch
 
 # Web app — http://localhost:3000
@@ -84,29 +84,30 @@ Two Vercel projects from this one repo — see [Deployment](#deployment).
 ## System architecture
 
 ```
-┌──────────────────────────────┐        HTTPS / JSON + JWT        ┌───────────────────────────┐
+┌──────────────────────────────┐      HTTPS / JSON + cookie       ┌───────────────────────────┐
 │  Next.js 15 (App Router)     │ ───────────────────────────────▶ │  Express 4 REST API       │
 │  React 18 · Tailwind         │ ◀─────────────────────────────── │  helmet · cors · rate     │
 │  client components only      │      { success, data, meta }      │  limit · validators       │
 │                              │                                   │                           │
-│  /login    → JWT to storage  │                                   │  /api/auth                │
+│  /login    → session cookie  │                                   │  /api/auth                │
 │  /dashboard → 1 fetch        │                                   │  /api/doctors             │
 │  /doctors   → list + filters │                                   │  /api/patients            │
 │  /doctors/:id → profile+list │                                   │  /api/analytics           │
 │  /patients  → list + filters │                                   │                           │
 └──────────────────────────────┘                                   └────────────┬──────────────┘
         ▲                                                                      │ Mongoose
-        │  Bearer token on every request                                       ▼
+        │  HttpOnly cookie on every call                                       ▼
         │                                                          ┌───────────────────────────┐
-   localStorage['dt_token']                                        │  MongoDB                  │
+   no token in JS storage                                          │  MongoDB                  │
                                                                    │  admins · doctors ·       │
                                                                    │  patients (1:N)           │
-                                                                   │  compound + text indexes  │
+                                                                   │  compound + word indexes  │
                                                                    └───────────────────────────┘
 ```
 
 **Request lifecycle.** A page renders, `useApi` issues one `fetch` with
-`Authorization: Bearer <jwt>`; Express runs `protect` (verify JWT → resolve the admin from
+the browser's HttpOnly session cookie; Express runs `protect` (verify the JWT from that
+cookie, or from an `Authorization: Bearer` header for curl/Postman → resolve the admin from
 an in-process cache), then the route handler validates input with `express-validator`,
 builds a **whitelisted** Mongo filter, and issues the count and the page together. The
 reply is always `{ success, data, meta }`, so list pages get their pagination envelope
@@ -116,7 +117,8 @@ new state.
 
 **Why two apps instead of Next API routes.** The brief requires a standalone Express
 server and a separate client. Splitting them also keeps the token boundary honest: the
-browser only ever holds a JWT, never a database credential, and the API can be scaled,
+browser never holds a database credential, nor even a readable token (the session is an
+HttpOnly cookie), and the API can be scaled,
 rate-limited and deployed independently (it runs as a single Vercel serverless function).
 
 **Dashboard data flow.** `/dashboard` makes **one** request. `analytics/dashboard` returns
@@ -151,7 +153,8 @@ backend/src
 frontend
 ├── app/                   login · dashboard · doctors · doctors/[id] · patients
 ├── components/            AppShell, Avatar, charts, modals, ui primitives
-└── lib/                   api client · useApi · auth/theme context · snapshot · portraits
+├── lib/                   api client · useApi · auth/theme context · cookie session · snapshot
+└── middleware.js          server-side route guard: anonymous visitors are redirected before any page is sent
 ```
 
 A route file may only do four things: whitelist input, call a service, set cache headers
@@ -190,7 +193,7 @@ by the index rather than a blocking in-memory `SORT`. The dashboard therefore as
 is debounced (350 ms) and results are not optimistically filtered, which is the right
 trade for a registry that has to stay correct.
 
-### 2. URL as the state store, plus a 40-line `useApi` hook — no Redux, no React Query
+### 2. URL as the state store, plus a small `useApi` hook — no Redux, no React Query
 
 List state (page, limit, search, every filter, sort) is *already* a shareable description
 of what the user is looking at, so it is stored where it belongs: the URL. `/doctors?specialization=Cardiology&page=2`
@@ -198,31 +201,46 @@ survives a refresh, is restored by the back button, and can be pasted into a cha
 `setParam` helper writes the patch and drops `page` whenever a filter changes, which
 removes a whole class of "page 3 of 1 result" bugs.
 
-Data fetching is a single hook (`lib/useApi.js`) built on `useState` + `useEffect`:
+Data fetching is a single ~130-line hook (`lib/useApi.js`), an SWR-shaped subset built on
+`useState` + `useEffect`:
 
-* the dependency key is `JSON.stringify(params)`, so a request fires only when the query
-  actually changes — no request per render, no re-render loop;
+* the cache key is the path plus `JSON.stringify(params)`, so a request fires only when
+  the query actually changes — no request per render, no re-render loop;
 * every new request aborts the previous one with `AbortController`, so a slow response
   can never overwrite a newer one (the classic out-of-order search bug);
+* two cache levels: an in-memory map fresh for 15 s (moving between pages renders
+  instantly) and, for the dashboard, a short-lived `localStorage` snapshot that paints a
+  reload before the network answers and is revalidated in the background;
+* every mutation calls `invalidateApi()` and then `refetch`, and requests are sent with
+  `cache: 'no-store'` while the API answers `Cache-Control: private, no-cache`, so a
+  refetch after a write can never be served a stale copy by the browser's HTTP cache;
 * it returns `{ data, meta, loading, error, refetch }`, and `refetch` is stable, which is
   what the modals call after a mutation.
 
 Redux would add a store, actions and selectors for state that is already addressable in
-the URL; React Query would add a cache with staleness policies for screens whose data is
-edited by the same user who is looking at it. Neither earns its weight here.
+the URL; React Query would add a cache with staleness policies that this ~130-line hook
+already covers for the handful of screens in this app. Neither earns its weight here.
 
-**Cost:** no cross-page cache — navigating from `/doctors` to `/doctors/:id` refetches the
-doctor. That is one small indexed request, and it guarantees the detail view never shows a
-stale record after an edit. `useApi` also does not retry; failures surface through the
+**Cost:** the cache is a plain in-memory map, so there is no cross-tab sharing, no
+background refetch on window focus and no automatic retry. Failures surface through the
 shared `ErrorState` with an explicit "Try again", which is deliberate for an admin tool
-where a silent retry can mask a real outage.
+where a silent retry can mask a real outage. If the app grew to many interdependent
+queries, React Query would become the right tool.
 
 ### 3. Small supporting decisions
 
-* **JWT in `localStorage`** (not a cookie) because the browser talks to the API through a
-  proxy while the session stays stateless; the trade-off is XSS exposure, mitigated by
-  never rendering untrusted HTML. A Content-Security-Policy is now sent on the HTML origin (see
-  `frontend/next.config.js`); an httpOnly cookie session is the next hardening step.
+* **Session = HttpOnly cookie, not a token in `localStorage`.** `POST /auth/login` sets
+  `dt_session` (the JWT; `HttpOnly`, `SameSite=Lax`, `Secure` in production), so an XSS bug
+  cannot read it. A second, non-secret `dt_profile` cookie carries display claims so the UI
+  can paint the user chip without a round trip; it is never trusted for authorization. The
+  browser reaches the API through the frontend's own origin (a Next rewrite), which is what
+  makes the cookie first-party. `SameSite=Lax` keeps it off cross-site POST/PUT/DELETE,
+  and `middleware.js` redirects anonymous visitors on the server. The middleware checks
+  that the cookie is present and unexpired but cannot verify the signature (the secret
+  lives only on the API): a forged cookie gets an empty page shell, and the API answers
+  every data request with a 401 that signs the browser out. A production
+  Content-Security-Policy is sent on the HTML origin (see `frontend/next.config.js`). Still
+  open: a CSRF token (a double-submit token would harden the `Lax` default further).
 * **Query logic lives in `backend/src/services/`** (`doctorList`, `patientList`, `search`),
   not in the route files: `/doctors`, `/doctors/:id/patients` and `/analytics/dashboard`
   all page, filter and search through one implementation, so their behaviour cannot drift.
@@ -241,10 +259,11 @@ where a silent retry can mask a real outage.
 
 ## Features
 
-**Authentication** — JWT login (rate-limited to 20 attempts / 15 min / IP), protected
-routes on the client (`<Protected>`) and the server (`protect`), session resolved from the
-signed token's claims with a 401 ending it from anywhere, sign-out, and an identical error
-for unknown email and wrong password.
+**Authentication** — JWT login (rate-limited to 20 attempts / 15 min / IP) stored in an
+HttpOnly session cookie; routes guarded on the server by Next `middleware.js` (redirect to
+`/login?next=…`), on the client by `<Protected>`, and on the API by `protect`; a 401 from
+anywhere ends the session; real sign-out (`POST /auth/logout` clears the cookies); and an
+identical error for unknown email and wrong password.
 
 **Doctors** — create / edit / delete (cascading their patients), search by name,
 specialization, hospital or email, filter by specialization, hospital, status and
@@ -271,7 +290,11 @@ a desktop dashboard that fits the viewport without page scroll.
 
 ## API reference
 
-All routes are under `/api` and require `Authorization: Bearer <token>` except `/auth/login`.
+All routes are under `/api` and require a session — the HttpOnly `dt_session` cookie that
+`POST /auth/login` sets, or `Authorization: Bearer <token>` (the same JWT, returned in the
+login response) for curl and Postman — except `/auth/login` and `/auth/logout`.
+List endpoints that take `createdFrom` / `createdTo` also accept `tz` (the caller's UTC
+offset in minutes, `Date#getTimezoneOffset`) so a calendar day means the user's day.
 Responses are `{ success, message?, data?, meta? }`.
 
 | Method | Route | Query / body |
@@ -299,23 +322,31 @@ Responses are `{ success, message?, data?, meta? }`.
 ## Database & performance
 
 * `doctors`: `{ specialization, createdAt }`, `{ hospital, createdAt }`, `{ status, createdAt }`,
-  `{ createdAt }`, unique `email`, plus single-field **collation indexes** on `name`,
-  `specialization` and `hospital`.
+  `{ createdAt }`, unique `email`, plus a multikey index on `searchTerms`.
 * `patients`: `{ doctor, createdAt }`, `{ doctor, condition }`, `{ condition, createdAt }`,
-  `{ status, createdAt }`, `{ createdAt }`, plus collation indexes on `name` and `notes`.
+  `{ status, createdAt }`, `{ createdAt }`, plus a multikey index on `searchTerms`.
 * Indexes put the filter field first and the sort field second, so no list query pays for
   a blocking in-memory `SORT`.
-* `npm run db:indexes` reconciles the declared indexes with the database and prints them
-  (with their collation), instead of leaving index creation to a cold start.
+* `npm run db:indexes` reconciles the declared indexes with the database, prints them and
+  fills any missing `searchTerms`, instead of leaving index creation to a cold start.
 
 **Search is index-backed.** A case-insensitive substring regex (`/amrul/i`) cannot use an
-index — every keystroke would scan the collection. So search runs in two passes:
+index — every keystroke would scan the collection — and MongoDB's `$regex` ignores
+collation, so a collation index does not rescue it (an earlier version of this project
+assumed it did; `explain()` showed a full collection scan, and lower-case input matched
+nothing in the first pass). Search now runs in two passes:
 
-1. **Prefix pass.** The term is split into tokens and each token must prefix one of the
-   searchable fields. The query runs under a `{ locale: 'en', strength: 2 }` collation,
-   which is the one regex shape MongoDB can answer from a collation-matched index.
-2. **Fallback pass.** Only when the prefix pass returns nothing does the original
-   substring regex run, so a fragment from the middle of a surname still resolves.
+1. **Prefix pass.** Every doctor and patient carries `searchTerms`: the lower-cased words
+   of their searchable fields (name, specialization, hospital, email / name, notes). The
+   typed term is split into words and each word must be the *start* of some entry, using
+   an anchored, case-sensitive regex (`/^kam/`) that one multikey index answers with tight
+   key bounds. So "kam" finds "Dr. Kamrul Chowdhury", "square dhaka" finds a hospital, and
+   case never matters, without a scan. The array is kept current by the model's `validate`
+   hook and by the update routes, and `searchBackfill` fills it for older documents on
+   connect (a no-op once migrated).
+2. **Fallback pass.** Only when the prefix pass returns nothing does a substring regex run
+   once over the original fields, so a fragment from the middle of a surname ("rul")
+   still resolves.
 
 The cost of the fallback is bounded by the empty result, and the result of both passes is
 cached under the raw query values (never under the Mongo filter: `JSON.stringify` turns a
@@ -331,7 +362,7 @@ measures exactly that). The rest was avoidable work:
 | Five dashboard analytics calls merged into `/analytics/dashboard` with two `$facet` pipelines | 6 requests → 2 |
 | Caseload `$lookup` moved *after* the top-10 limit | joins 10 ids, not every patient into every doctor |
 | Count + page issued together, `estimatedDocumentCount` when unfiltered | 4 round trips → 2 on the doctor list |
-| 5-second TTL cache on reads, cleared on every write | repeat loads skip MongoDB entirely |
+| 5-second TTL cache on reads, cleared by the instance that handles a write | repeat loads skip MongoDB entirely (serverless instances do not share memory, so another instance may serve a read up to 5 s old) |
 | CORS preflight cached 10 min (Chrome defaults to 5 s) | an `OPTIONS` round trip removed from almost every call |
 
 Per-endpoint medians (7 runs each, deployed API):
@@ -350,7 +381,7 @@ work was in how many times the page asked it anything:
 
 | Change | Effect |
 | --- | --- |
-| Session read from the signed JWT instead of `GET /auth/me` before rendering | removes a blocking round trip from every page load |
+| Session read from the profile cookie instead of `GET /auth/me` before rendering | removes a blocking round trip from every page load |
 | `/api/*` proxied on the frontend's own origin (next.config rewrite) | no CORS preflight, no second DNS/TCP/TLS handshake |
 | Dashboard list served by the same request as its aggregates | first load: 3 requests → 1 |
 | Last payload kept in localStorage, revalidated in the background | repeat visits paint before the network answers |
