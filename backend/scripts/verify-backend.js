@@ -176,6 +176,23 @@ async function api(method, path, { token, cookie, body } = {}) {
   const injHosp = await api('get', '/api/doctors?hospital[$regex]=.&hospital[$options]=i&limit=100', { token: TOKEN });
   check('hospital operator injection neutralised', injHosp.status === 400 || (injHosp.status === 200 && injHosp.json.meta.total === 24));
 
+  // A repeated parameter becomes an array under the flat query parser. It must be
+  // refused outright (400) on every endpoint instead of reaching Mongo as an array.
+  for (const path of [
+    '/api/doctors?status=active&status=inactive',
+    '/api/doctors?createdFrom=2026-01-01&createdFrom=2026-02-01',
+    '/api/doctors?sort=name&sort=oldest',
+    '/api/doctors?page=1&page=2',
+    '/api/patients?condition=Stable&condition=Critical',
+    '/api/patients?status=admitted&status=discharged',
+    '/api/analytics/daily?days=5&days=9',
+  ]) {
+    const repeated = await api('get', path, { token: TOKEN });
+    check(`repeated parameter rejected: ${path.split('?')[1]}`, repeated.status === 400 && repeated.json.success === false, `status=${repeated.status}`);
+  }
+  const single = await api('get', '/api/doctors?status=active&limit=5', { token: TOKEN });
+  check('a single value is still accepted', single.status === 200);
+
   const dateFilter = await api('get', `/api/doctors?createdFrom=2000-01-01&createdTo=2999-12-31&limit=100`, { token: TOKEN });
   check('date-wise filter covers all when range is wide', dateFilter.json.meta.total === 24);
 

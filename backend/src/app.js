@@ -14,6 +14,7 @@ const doctorRoutes = require('./routes/doctor.routes');
 const patientRoutes = require('./routes/patient.routes');
 const analyticsRoutes = require('./routes/analytics.routes');
 const errorHandler = require('./middleware/errorHandler');
+const singleValueQuery = require('./middleware/singleValueQuery');
 
 function createApp() {
   validateEnv();
@@ -23,7 +24,8 @@ function createApp() {
   app.set('trust proxy', 1); // correct client IPs behind Render/Vercel proxies
   // Parse query strings with the flat parser: `?x[$ne]=1` stays a literal key
   // instead of becoming a nested object, so query operators can never be
-  // smuggled into a Mongo filter. The list validators enforce this too.
+  // smuggled into a Mongo filter. A repeated key becomes an array, which
+  // singleValueQuery (below) rejects for every endpoint.
   app.set('query parser', 'simple');
 
   // origins allowed to call the API (comma-separated list in CORS_ORIGIN)
@@ -68,6 +70,7 @@ function createApp() {
     res.json({ success: true, message: 'Doctor Tracker API is healthy.', uptime: process.uptime() });
   });
 
+  app.use('/api', singleValueQuery); // one value per query parameter, everywhere
   app.use('/api/auth', authRoutes);
   app.use('/api/doctors', doctorRoutes);
   app.use('/api/patients', patientRoutes);

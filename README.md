@@ -295,6 +295,8 @@ All routes are under `/api` and require a session — the HttpOnly `dt_session` 
 login response) for curl and Postman — except `/auth/login` and `/auth/logout`.
 List endpoints that take `createdFrom` / `createdTo` also accept `tz` (the caller's UTC
 offset in minutes, `Date#getTimezoneOffset`) so a calendar day means the user's day.
+Every query parameter takes a single value: repeating one (`?status=a&status=b`) is rejected
+with a 400 on every endpoint, rather than reaching MongoDB as an array.
 Responses are `{ success, message?, data?, meta? }`.
 
 | Method | Route | Query / body |
