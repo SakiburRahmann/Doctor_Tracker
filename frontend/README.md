@@ -42,7 +42,7 @@ The portal is the single screen estate for an administrator running a healthcare
 | Styling | Tailwind CSS 3 | Utility-first keeps styling colocated; small `@layer components` for buttons/inputs/badges |
 | Charts | Recharts | React-native SVG charts, responsive containers, declarative config |
 | State | React Context + hooks (no Redux) | See [Technical Decisions](#technical-decisions) |
-| Data fetching | Custom `useApi` hook | Abortable, param-keyed, single fetch wrapper with token injection |
+| Data fetching | Custom `useApi` hook | Abortable, param-keyed, single fetch wrapper (cookie session; no token handling in JS) |
 
 ## Setup Guide
 
@@ -98,13 +98,14 @@ Next.js App Router (this repo)
   ├─ app/doctors/[id]/        → Protected: one doctor + their patients
   ├─ app/patients/            → Protected: dedicated patient page
   │
-  ├─ lib/auth-context.js      → session state machine (loading → auth/unauth)
-  ├─ lib/api.js               → fetch wrapper: token injection, ApiError, timeouts
+  ├─ middleware.js            → server-side route guard (redirects anonymous visitors)
+  ├─ lib/auth-context.js      → session from the profile cookie (useSyncExternalStore)
+  ├─ lib/api.js               → fetch wrapper: same-origin cookie, ApiError, timeouts
   ├─ lib/useApi.js            → data hook: param-keyed refetch + abort
   └─ components/              → AppShell, Protected, Pagination, Modal,
                                 DoctorFormModal, PatientFormModal, ui primitives
   │
-  │  REST (JSON) — Authorization: Bearer <JWT>
+  │  REST (JSON) — HttpOnly session cookie
   ▼
 Express API  ──►  MongoDB (Atlas)
 ```
@@ -113,7 +114,7 @@ Data flow for a typical list view:
 
 1. The page reads its state from **URL search params** (`page`, `search`, `condition`, …).
 2. `useApi('/api/doctors', params)` serializes the params into a dependency key — any change triggers exactly one request and aborts the previous one.
-3. `lib/api.js` attaches the JWT from `localStorage`, parses the `{ success, data, meta }` envelope, and throws a normalized `ApiError` on failure.
+3. `lib/api.js` sends the request with the HttpOnly session cookie (same origin, `cache: 'no-store'`), parses the `{ success, data, meta }` envelope, and throws a normalized `ApiError` on failure.
 4. The component renders through three states (loading skeleton / error with retry / data + pagination bar from `meta`).
 5. Mutations (create/edit/delete) call the API directly, then `refetch()` the active query and close the modal.
 
@@ -156,7 +157,7 @@ High-resolution screenshots of the running app against seeded data, captured wit
 | `v3-login-dark.png` | The same screen, dark theme |
 | `v3-dashboard-mobile.png` | Dashboard at 390 px: stacked panels |
 
-Login, filters and CRUD round-trips are exercised end to end by `scripts/verify-frontend.js` (27 checks).
+The API contracts this client renders (auth, lists, filters, stats, cascade delete) are covered by the backend's `npm test` suite; `npm run lint` and `npm run build` run in CI on every push.
 
 ## Performance Notes
 

@@ -27,6 +27,9 @@
     "eslint-config-next": "^15.5.29"
   },
   "overrides": {
-    "postcss": "$postcss"
+    "postcss": "$postcss",
+    "recharts": {
+      "react-is": "^19.1.0"
+    }
   }
 }

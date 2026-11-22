@@ -101,7 +101,7 @@ password: Admin@123
 ```
 ┌────────────────────────┐        REST (JSON over HTTPS)        ┌──────────────────────────┐
 │  Next.js Frontend      │  ──────────────────────────────────► │  Express API (this repo) │
-│  (separate repo)       │        Authorization: Bearer <JWT>   │                          │
+│  (separate repo)       │   HttpOnly cookie / Bearer JWT       │                          │
 │                        │                                       │  middleware chain:       │
 │  • AuthProvider        │                                       │  cors → helmet →        │
 │  • useApi data hooks   │                                       │  compression → json →   │
@@ -138,7 +138,7 @@ A patient references exactly one doctor (1:N), so "patients of doctor X" is one 
 
 ## API Reference
 
-Base URL: `/api` — all endpoints except `login` require `Authorization: Bearer <token>`.
+Base URL: `/api` — all endpoints except `login` and `logout` require a session: the HttpOnly `dt_session` cookie that `login` sets (what the web app uses), or `Authorization: Bearer <token>` (the same JWT, returned in the login response, for curl and Postman).
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
@@ -186,15 +186,18 @@ I chose **`Promise.all([countDocuments(filter), find(filter).skip().limit().lean
 
 The trade-off is one extra round trip per page load (a ~1 ms indexed `countDocuments`), which is negligible next to the safety and planner-friendliness it buys.
 
-### Decision 2 — JWT in `Authorization` header (not cookies), stored in `localStorage`
+### Decision 2 — HttpOnly cookie session, reached through the frontend's own origin
 
-The task explicitly asks for a *separate* standalone API and a *separate* frontend deployment — different origins by construction. That drove the choice:
+The task asks for a *separate* standalone API and a *separate* frontend deployment, which suggests a token in an `Authorization` header kept in `localStorage`. That works, but any script injection can read `localStorage`, so the credential was one XSS bug away from theft. The session is now an **HttpOnly cookie**, which JavaScript cannot read at all.
 
-- **Cookies would force CSRF machinery for zero benefit here.** A cross-origin cookie setup (API + app on different origins) means `SameSite=None; Secure`, credentials-mode fetches, preflights on every call, and CSRF tokens to compensate. With a header-attached bearer token there is no ambient authority: another origin's page cannot make the browser attach our token, so the CSRF class of attacks is structurally absent.
-- **Stateless horizontal scaling.** Serverless functions cold-start; any server-side session store would add a second network hop (and a second service) to every request. A signed JWT lets any warm instance validate the token locally.
-- **Client ergonomics.** One `getToken()` call in the shared fetch wrapper handles every request; expiry is a single 401 branch that clears the token and routes to `/login`.
+- **The browser only ever talks to the frontend's origin.** A Next rewrite proxies `/api/*` to this server, so the cookie is first-party: no `SameSite=None`, no credentialed cross-origin fetches, no CORS preflight on every call.
+- **`SameSite=Lax; HttpOnly`, and `Secure` in production.** Lax keeps the cookie off cross-site POST/PUT/DELETE (the CSRF vectors) while a normal link into the app still arrives signed in. A double-submit CSRF token would harden this further and is not implemented.
+- **Still stateless.** The cookie carries the same signed JWT, so any warm serverless instance validates it locally; there is no session store and no extra network hop.
+- **Bearer tokens keep working** for curl, Postman and the test suite, so the API stays usable without a browser. `protect` accepts either, verified identically.
+- **Sign-out is real.** `POST /api/auth/logout` clears the cookies (it is deliberately unauthenticated so a stale session can still end itself), and any 401 makes the client do the same.
+- **The Next middleware is a UX gate, not the authority.** It redirects anonymous visitors before any page is sent, but it can only check that the cookie is present and unexpired; the signing secret lives here. A forged cookie gets an empty page shell, and every data request is rejected with a 401 by this server.
 
-XSS is the honest trade-off: a script injection could read `localStorage`. Mitigations in this codebase: no `dangerouslySetInnerHTML` anywhere, all API responses rendered as text by React, a strict CSP-adjacent header set via Helmet, a 100 KB JSON body cap, and regex-escaped search inputs server-side. For this admin portal (single tenant, no third-party scripts) that risk profile is acceptable; a public multi-tenant app would move to `httpOnly` cookies with a refresh-token rotation.
+A second, non-secret `dt_profile` cookie carries display claims (name, email, role) so the UI can render the user without a round trip. It is never used for authorization.
 
 ## Query Performance & Indexing
 
